@@ -221,6 +221,18 @@ register_mjlab_task(
 )
 
 register_mjlab_task(
+    task_id="Mjlab-BallKick-Left-Flat-MicroDuck-HD1910",
+    env_cfg=make_microduck_ball_kick_hd1910_env_cfg(kick_foot="left"),
+    play_env_cfg=make_microduck_ball_kick_hd1910_env_cfg(play=True, kick_foot="left"),
+    rl_cfg=dataclasses.replace(
+        MicroduckBallKickHd1910RlCfg,
+        experiment_name="ballkick_left_hd1910",
+        run_name="ballkick_left_hd1910",
+    ),
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+register_mjlab_task(
     task_id="Mjlab-BallKick-Flat-MicroDuck-HD1910",
     env_cfg=make_microduck_ball_kick_hd1910_env_cfg(),
     play_env_cfg=make_microduck_ball_kick_hd1910_env_cfg(play=True),

@@ -58,9 +58,18 @@ def make_microduck_sitstand_hd1910_env_cfg(
     )
 
 
-def make_microduck_ball_kick_hd1910_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+def make_microduck_ball_kick_hd1910_env_cfg(
+    play: bool = False, kick_foot: str = "right"
+) -> ManagerBasedRlEnvCfg:
+    """Ball kick on the HD1910 skeleton.
+
+    ``kick_foot`` exists because the shipped left kick is still the upstream author's
+    model: it was trained for a different build and mass, and on this robot it topples
+    the robot. The right kick is ours and lands safely, so the left has to be trained
+    rather than borrowed.
+    """
     return _swap(
-        make_microduck_ball_kick_env_cfg(play=play),
+        make_microduck_ball_kick_env_cfg(play=play, kick_foot=kick_foot),
         MICRODUCK_ALLCOLLISIONS_HD1910_ROBOT_CFG,
     )
 
