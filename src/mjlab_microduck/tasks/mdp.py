@@ -7723,42 +7723,62 @@ def _episode_time(env: ManagerBasedRlEnv) -> torch.Tensor:
 def dance_sway_nod_reward(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
-    sway_amp_rad: float = 0.16,
-    sway_hz: float = 0.45,
-    nod_amp_rad: float = 0.28,
-    nod_hz: float = 0.9,
+    sway_amp: float = 0.13,
+    nod_amp: float = 0.18,
+    sway_floor: float = 0.02,
+    nod_floor: float = 0.03,
+    ema: float = 0.01,
 ) -> torch.Tensor:
-    """Track a left-right body sway plus a head nod, both as sinusoids of episode time.
+    """Reward *sway amplitude*: the AC part of body roll and neck pitch.
 
-    The choreography is deliberately *in the reward*, not in the policy's inputs: the
-    observation contract is fixed at 61 numbers with no clock, so the policy has to
-    learn the rhythm as a self-sustaining limit cycle. Resetting the phase with the
-    episode is what makes that learnable - every episode starts on the beat.
+    Two earlier versions of this term were wrong in instructive ways.
 
-    Cute rather than acrobatic on purpose: a wide, slow roll reads as a happy sway,
-    and a nod twice the sway frequency reads as bobbing along. Fast or large motions
-    would drift into a fall, which is not what a dance slot should risk.
+    v1 matched sinusoids of episode time. The observation contract has no clock, so
+    the policy could never know the phase of the reference it was scored against; the
+    reward plateaued after 500 iterations at exactly the "stand still" value.
+
+    v2 rewarded angular *rate* above a deadband. That fixed the clock problem but paid
+    for frequency rather than amplitude: measured 41.9 deg of nod but only 7.1 deg of
+    roll, then in the next run the reward rose while the measured roll fell to 5.6 deg.
+    The policy had learned to shiver - high rate, tiny excursion.
+
+    v3 rewards |x - slow_mean(x)|, i.e. how far the body actually swings away from its
+    own running average. A static lean scores zero (the mean follows it), a fast tremor
+    scores little (small excursion), and a wide slow sway scores highly. Amplitude is
+    what a viewer sees, so amplitude is what gets rewarded.
+
+    Full credit is calibrated to the visible target: 15 deg peak-to-peak sway is
+    7.5 deg of half-amplitude = 0.131 rad, and 20 deg of nod is 0.175 rad.
     """
     asset: Entity = env.scene[asset_cfg.name]
-    t = _episode_time(env)
 
-    # Body roll about the forward axis, from the trunk quaternion (ZYX roll).
     q = asset.data.root_link_quat_w
-    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
-    roll = torch.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
-    roll_target = sway_amp_rad * torch.sin(2 * math.pi * sway_hz * t)
+    wq, qx, qy, qz = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    roll = torch.atan2(2.0 * (wq * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
 
-    # Head nod on the neck pitch joint.
     ids, _ = asset.find_joints("^neck_pitch$")
     nod = asset.data.joint_pos[:, ids[0]] if ids else torch.zeros_like(roll)
-    nod_target = asset.data.default_joint_pos[:, ids[0]].mean() if ids else 0.0
-    nod_target = nod_target + nod_amp_rad * torch.sin(2 * math.pi * nod_hz * t)
 
-    sway_err = (roll - roll_target) ** 2
-    nod_err = (nod - nod_target) ** 2
-    # Exponential shaping keeps the gradient useful near the target instead of
-    # collapsing to a constant once the error is small.
-    return torch.exp(-8.0 * sway_err) + 0.7 * torch.exp(-6.0 * nod_err)
+    def ac_part(value: torch.Tensor, key: str) -> torch.Tensor:
+        stored = getattr(env, key, None)
+        detached = value.detach()
+        if stored is None or stored.shape != detached.shape:
+            stored = detached.clone()
+            setattr(env, key, stored)
+            return torch.zeros_like(detached)
+        stored.mul_(1.0 - ema).add_(detached * ema)
+        return (detached - stored).abs()
+
+    ac_roll = ac_part(roll, "_dance_roll_ema")
+    ac_nod = ac_part(nod, "_dance_nod_ema")
+
+    sway = torch.clamp(ac_roll - sway_floor, min=0.0)
+    sway = torch.clamp(sway, max=sway_amp) / sway_amp
+    nod_t = torch.clamp(ac_nod - nod_floor, min=0.0)
+    nod_t = torch.clamp(nod_t, max=nod_amp) / nod_amp
+    # Nod stays below sway: the neck is light and free, so at equal weight it takes
+    # all the reward by nodding and the body never moves.
+    return sway + 0.35 * nod_t
 
 
 def jump_airborne_reward(
@@ -7804,3 +7824,32 @@ def upright_hold_reward(
     tall = torch.clamp((z - base_height) / 0.03, 0.0, 1.0)
     level = torch.exp(-6.0 * tilt * tilt)
     return tall * level
+
+
+def maybe_perturb_joints(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    amplitude: float = 0.0,
+):
+    """Add uniform noise to joint positions at reset, leaving the pose upright.
+
+    Needed because the dance has no clock: its limit cycle is set by the transient
+    from the reset pose, so identical resets produce identical (and, measured, wildly
+    different between runs) amplitudes. Measured across 32 envs with randomised
+    starting joints the sway spanned 0.2-25.3 deg - i.e. the amplitude was an accident
+    of the initial condition, not a property of the policy. Training with that noise
+    present forces the rhythm to be robust to where each episode starts.
+    """
+    if amplitude <= 0.0:
+        return
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    if len(env_ids) == 0:
+        return
+    env_ids = env_ids.to(env.device, dtype=torch.long)
+    asset: Entity = env.scene[asset_cfg.name]
+    base = asset.data.default_joint_pos[env_ids].clone()
+    noise = (torch.rand_like(base) * 2 - 1) * amplitude
+    env.sim.data.qpos[env_ids, 7:] = base + noise
+    env.sim.data.qvel[env_ids, :] = 0.0

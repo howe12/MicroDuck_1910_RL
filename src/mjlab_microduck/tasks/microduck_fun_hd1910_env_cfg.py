@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 
 from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 
 from mjlab_microduck.tasks import mdp as microduck_mdp
@@ -39,15 +40,21 @@ def make_microduck_dance_hd1910_env_cfg(play: bool = False) -> ManagerBasedRlEnv
     # Command is pinned to zero by the caller: a dance happens in place.
     cfg.rewards["dance_sway_nod"] = RewardTermCfg(
         func=microduck_mdp.dance_sway_nod_reward,
-        weight=3.0,
-        params={"sway_amp_rad": 0.16, "sway_hz": 0.45,
-                "nod_amp_rad": 0.28, "nod_hz": 0.9},
+        weight=2.0,
+        params={"sway_amp": 0.13, "nod_amp": 0.18, "sway_floor": 0.02, "nod_floor": 0.03},
     )
     # Standing still must not be the cheapest way to collect the shaping term.
     cfg.rewards["dance_liveliness"] = RewardTermCfg(
         func=microduck_mdp.upright_hold_reward,
         weight=0.5,
         params={"base_height": 0.10},
+    )
+    # Randomise the starting joints: the dance rhythm is a steady state that has to be
+    # reached from wherever the episode starts, not a property of one lucky transient.
+    cfg.events["dance_joint_noise"] = EventTermCfg(
+        func=microduck_mdp.maybe_perturb_joints,
+        mode="reset",
+        params={"amplitude": 0.25},
     )
     cfg.episode_length_s = 12.0
     return cfg
