@@ -1,0 +1,9 @@
+{
+  "skill": "ballkick",
+  "task": "Mjlab-BallKick-Left-Flat-MicroDuck-HD1910",
+  "onnx": "policies/hd1910_ballkick_left.onnx",
+  "ball_displacement_mean_m": 8.42,
+  "ball_displacement_max_m": 9.157,
+  "ball_peak_speed_mean_mps": 2.352,
+  "robot_fell_ratio": 0.0
+}
