@@ -8335,3 +8335,32 @@ def servo_stall_penalty(
             tau, vel = tau[:, ids], vel[:, ids]
     stalled = (tau > torque_thresh) & (vel < vel_thresh)
     return stalled.float().sum(dim=1)
+
+
+def action_over_limit_penalty(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    margin_rad: float = 0.05,
+) -> torch.Tensor:
+    """Penalise commands that ask a joint to go past its own mechanical range.
+
+    Why this exists, in numbers: on real telemetry, our walk policy commanded a right
+    hip pitch of 107 deg on average (127 deg worst) from the supine pose where upstream
+    commanded 37 deg (52 worst). The robot's servos cannot follow a command they have no
+    travel for - they sit at the stop drawing current, which is exactly the "frozen,
+    needs a nudge" symptom. ``servo_stall`` prices that after the fact; this term prices
+    the *cause*: asking for the impossible in the first place.
+
+    Uses the action the policy actually emitted (default + action*scale), not the
+    achieved position, so it fires even when the joint is already pinned and cannot
+    report an error.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    action = env.action_manager.action
+    target = asset.data.default_joint_pos + action
+
+    lim = asset.data.joint_pos_limits
+    lo = lim[..., 0] + margin_rad
+    hi = lim[..., 1] - margin_rad
+    excess = torch.relu(target - hi) + torch.relu(lo - target)
+    return torch.sum(torch.square(excess), dim=1)

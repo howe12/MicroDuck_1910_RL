@@ -242,6 +242,15 @@ def make_microduck_merged_hd1910_env_cfg(play: bool = False) -> ManagerBasedRlEn
     if "track_angular_velocity" in cfg.rewards:
         cfg.rewards["track_angular_velocity"].weight = MERGED_TRACK_ANG
 
+    # 5b. Price the cause, not just the symptom: forbid asking a joint for travel it
+    #     does not have. Measured on real telemetry our policy averaged 107 deg of right
+    #     hip pitch where upstream averaged 37; servo_stall alone only brought it to 97.
+    cfg.rewards["action_over_limit"] = RewardTermCfg(
+        func=microduck_mdp.action_over_limit_penalty,
+        weight=-2.0,
+        params={"margin_rad": 0.05},
+    )
+
     # 6. Keep ours: camera stability and progress shaping.
     #    camera_ang_vel and no_progress / no_turn_progress carry over unchanged.
     return cfg
