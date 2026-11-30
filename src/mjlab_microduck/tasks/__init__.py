@@ -44,6 +44,9 @@ from .microduck_fun_hd1910_env_cfg import (
     make_microduck_dance_hd1910_env_cfg,
     make_microduck_jump_hd1910_env_cfg,
 )
+from .microduck_kissqy_aligned_hd1910_env_cfg import (
+    make_microduck_kissqy_aligned_hd1910_env_cfg,
+)
 from .microduck_tricks_hd1910_env_cfg import MicroduckVelStandHd1910RlCfg as _HarshRlCfg
 
 from .microduck_skills_hd1910_env_cfg import (
@@ -63,6 +66,9 @@ from .microduck_terrain_hd1910_env_cfg import (
 from .microduck_fun_hd1910_env_cfg import (
     make_microduck_dance_hd1910_env_cfg,
     make_microduck_jump_hd1910_env_cfg,
+)
+from .microduck_kissqy_aligned_hd1910_env_cfg import (
+    make_microduck_kissqy_aligned_hd1910_env_cfg,
 )
 from .microduck_tricks_hd1910_env_cfg import (
     make_microduck_roulade_hd1910_env_cfg,
@@ -218,6 +224,15 @@ register_mjlab_task(
     play_env_cfg=make_microduck_merged_hd1910_env_cfg(play=True),
     rl_cfg=dataclasses.replace(_HarshRlCfg, experiment_name="merged_hd1910",
                                run_name="merged_hd1910"),
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+register_mjlab_task(
+    task_id="Mjlab-KissqyAligned-MicroDuck-HD1910",
+    env_cfg=make_microduck_kissqy_aligned_hd1910_env_cfg(),
+    play_env_cfg=make_microduck_kissqy_aligned_hd1910_env_cfg(play=True),
+    rl_cfg=dataclasses.replace(_HarshRlCfg, experiment_name="kissqy_aligned_hd1910",
+                               run_name="kissqy_aligned_hd1910"),
     runner_cls=MicroduckOnPolicyRunner,
 )
 

@@ -281,6 +281,7 @@ HD1910_ACTIVE_PARAMS_JSON: Path = HD1910_PARAMS_JSON_DATASHEET
 
 MICRODUCK_WALK_HD1910_XML: Path = _ROBOT_DIR / "robot_walk_hd1910.xml"
 MICRODUCK_ALLCOLLISIONS_HD1910_XML: Path = _ROBOT_DIR / "robot_allcollisions_hd1910.xml"
+MICRODUCK_ALLCOLLISIONS_BACKLASH_HD1910_XML: Path = _ROBOT_DIR / "robot_allcollisions_backlash_hd1910.xml"
 MICRODUCK_ALLCOLLISIONS_ROLLERS_HD1910_XML: Path = _ROBOT_DIR / "robot_allcollisions_rollers_hd1910.xml"
 
 for _p in (
@@ -336,6 +337,10 @@ def get_walk_hd1910_spec() -> mujoco.MjSpec:
     return mujoco.MjSpec.from_file(str(MICRODUCK_WALK_HD1910_XML))
 
 
+def get_allcollisions_backlash_hd1910_spec() -> mujoco.MjSpec:
+    """HD-1910 model with 14 passive +/-1 deg gear-play hinges (add_backlash.py)."""
+    return mujoco.MjSpec.from_file(str(MICRODUCK_ALLCOLLISIONS_BACKLASH_HD1910_XML))
+
 def get_allcollisions_hd1910_spec() -> mujoco.MjSpec:
     return mujoco.MjSpec.from_file(str(MICRODUCK_ALLCOLLISIONS_HD1910_XML))
 
@@ -365,6 +370,21 @@ MICRODUCK_ALLCOLLISIONS_HD1910_ROBOT_CFG = EntityCfg(
     collisions=(FULL_COLLISION,),
     articulation=EntityArticulationInfoCfg(
         actuators=(hd1910_actuators,),
+        soft_joint_pos_limit_factor=0.9,
+    ),
+)
+
+# HD-1910 + gear play. Needed because every other HD-1910 task is trained on a
+# model with *no* backlash, which measurably is not the servo the robot has: moving
+# our own left-kick weights from the plain model to the backlash sim took the fall
+# rate from 0% to 87.5%. The actuator reads its encoder THROUGH the play, matching
+# the real servo whose encoder sits on the output side of the gearbox.
+MICRODUCK_ALLCOLLISIONS_BACKLASH_HD1910_ROBOT_CFG = EntityCfg(
+    spec_fn=get_allcollisions_backlash_hd1910_spec,
+    init_state=BACKLASH_HOME_FRAME,
+    collisions=(FULL_COLLISION,),
+    articulation=EntityArticulationInfoCfg(
+        actuators=(backlash_actuators,),
         soft_joint_pos_limit_factor=0.9,
     ),
 )
