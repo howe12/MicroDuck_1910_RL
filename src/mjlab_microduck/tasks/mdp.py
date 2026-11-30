@@ -8248,3 +8248,90 @@ def maybe_reset_from_fallen_distribution(
     env.sim.data.qpos[selected, 3:7] = quat
     env.sim.data.qpos[selected, 7:] = joints
     env.sim.data.qvel[selected, :] = 0.0
+
+
+def _upright_gate(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg,
+    fallen_scale: float,
+    gate_tilt_above_deg: float,
+) -> torch.Tensor:
+    """Multiplier for smoothness penalties: relaxed while the robot is down.
+
+    Upstream's walk policy carries ``fallen_scale=0.1`` on both the action-rate and
+    the torque-rate penalty, gated at 40 deg of tilt. The intent is explicit: a fallen
+    robot is *allowed* to move violently, because escaping a fall needs large, fast
+    motion. A uniform penalty teaches it to move politely instead, which is what our
+    policies did - measured on the robot, ours commanded a 114 deg hip pitch where
+    upstream commanded 38 deg, and then stalled against the world.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    g = asset.data.projected_gravity_b
+    tilt = torch.acos(torch.clamp(-g[:, 2], -1.0, 1.0))
+    fallen = tilt > math.radians(gate_tilt_above_deg)
+    return torch.where(fallen, torch.full_like(tilt, fallen_scale), torch.ones_like(tilt))
+
+
+def action_rate_l2_fallen_scaled(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    fallen_scale: float = 0.1,
+    gate_tilt_above_deg: float = 40.0,
+) -> torch.Tensor:
+    """Action-rate penalty, scaled down while fallen (upstream's behaviour)."""
+    rate = microduck_mdp_action_rate(env)
+    gate = _upright_gate(env, asset_cfg, fallen_scale, gate_tilt_above_deg)
+    return rate * gate
+
+
+def microduck_mdp_action_rate(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """Sum of squared action deltas; mirrors the plain ``action_rate_l2`` term."""
+    prev = getattr(env, "_prev_action_for_rate", None)
+    cur = env.action_manager.action
+    if prev is None or prev.shape != cur.shape:
+        env._prev_action_for_rate = cur.clone()
+        return torch.zeros(cur.shape[0], device=cur.device)
+    out = torch.sum(torch.square(cur - prev), dim=1)
+    env._prev_action_for_rate = cur.clone()
+    return out
+
+
+def joint_torque_rate_l2_fallen_scaled(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    fallen_scale: float = 0.1,
+    gate_tilt_above_deg: float = 40.0,
+) -> torch.Tensor:
+    """Torque-rate penalty, scaled down while fallen."""
+    rate = joint_torque_rate_l2(env, asset_cfg=asset_cfg)
+    gate = _upright_gate(env, asset_cfg, fallen_scale, gate_tilt_above_deg)
+    return rate * gate
+
+
+def servo_stall_penalty(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    torque_thresh: float = 0.4,
+    vel_thresh: float = 0.5,
+) -> torch.Tensor:
+    """Penalise pushing hard while barely moving - a stalled joint.
+
+    This is the term we were missing, and it is the direct answer to the field
+    symptom "it freezes and needs a hand to nudge it". A servo pinned against a
+    mechanical stop, or simply unable to move the load, draws near-maximum torque at
+    near-zero speed: all the heat, none of the motion. Without a price on that, the
+    optimiser is free to end an episode in exactly that state.
+
+    Returns the count of stalled joints (non-negative; apply a negative weight).
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    tau = asset.data.actuator_force.abs()
+    vel = asset.data.joint_vel.abs()
+    if asset_cfg.joint_ids is not None:
+        ids = asset_cfg.joint_ids
+        if isinstance(ids, slice):
+            tau, vel = tau[:, ids], vel[:, ids]
+        else:
+            tau, vel = tau[:, ids], vel[:, ids]
+    stalled = (tau > torque_thresh) & (vel < vel_thresh)
+    return stalled.float().sum(dim=1)
