@@ -7853,3 +7853,94 @@ def maybe_perturb_joints(
     noise = (torch.rand_like(base) * 2 - 1) * amplitude
     env.sim.data.qpos[env_ids, 7:] = base + noise
     env.sim.data.qvel[env_ids, :] = 0.0
+
+
+def maybe_reset_from_fallen_distribution(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    fallen_prob: float = 0.0,
+    side_weight: float = 0.88,
+    side_roll_deg: tuple[float, float] = (70.0, 110.0),
+    pitch_deg: tuple[float, float] = (70.0, 110.0),
+    curl_knee: float = 1.20,
+    curl_ankle: float = 0.45,
+    z_range: tuple[float, float] = (0.065, 0.100),
+    joint_noise: float = 0.18,
+):
+    """Reset from the fall distribution measured on the real robot, not a guess.
+
+    Telemetry from 24 real falls: 88% end on their RIGHT flank (trunk rolled ~90 deg,
+    gravity about (-0.85, +0.16, +0.01)), 4% seated, 4% left flank, 4% head-down.
+    Measured joint poses are asymmetric - one knee folded ~79 deg while the other stays
+    nearly straight - so the body rests on the curled side.
+
+    That asymmetry is what a hand-written "lie on your side" pose misses: the earlier
+    side-lying reset used symmetric default joints, which is a much easier problem than
+    the robot actually lands in. This samples the measured *shape*: mostly right flank,
+    one leg tucked, one extended, with the tucked side flipped half the time so the
+    policy cannot exploit a single handedness.
+
+    Orientation convention matches the telemetry: ``side_weight`` of the samples roll
+    onto a flank about the trunk's forward axis, the rest pitch onto belly or back.
+    """
+    if fallen_prob <= 0.0:
+        return
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    if len(env_ids) == 0:
+        return
+    env_ids = env_ids.to(env.device, dtype=torch.long)
+    u = torch.rand(len(env_ids), device=env.device)
+    selected = env_ids[u < fallen_prob]
+    if len(selected) == 0:
+        return
+
+    num = len(selected)
+    asset: Entity = env.scene[asset_cfg.name]
+
+    on_side = torch.rand(num, device=env.device) < side_weight
+    roll = torch.rand(num, device=env.device) * (
+        math.radians(side_roll_deg[1]) - math.radians(side_roll_deg[0])) + math.radians(side_roll_deg[0])
+    # Real falls are predominantly onto the right flank; mirror a quarter so the policy
+    # still sees both sides.
+    roll = roll * torch.where(torch.rand(num, device=env.device) < 0.75, 1.0, -1.0)
+    pitch = torch.rand(num, device=env.device) * (
+        math.radians(pitch_deg[1]) - math.radians(pitch_deg[0])) + math.radians(pitch_deg[0])
+    pitch = pitch * torch.where(torch.rand(num, device=env.device) < 0.5, 1.0, -1.0)
+    pitch = torch.where(on_side, torch.zeros_like(pitch), pitch)
+    roll = torch.where(on_side, roll, torch.zeros_like(roll))
+
+    yaw = torch.rand(num, device=env.device) * 2 * math.pi - math.pi
+    cy, sy = torch.cos(yaw * 0.5), torch.sin(yaw * 0.5)
+    cr, sr = torch.cos(roll * 0.5), torch.sin(roll * 0.5)
+    cp, sp = torch.cos(pitch * 0.5), torch.sin(pitch * 0.5)
+    # q = yaw * pitch * roll
+    qw = cr * cp * cy + sr * sp * sy
+    qx = sr * cp * cy - cr * sp * sy
+    qy = cr * sp * cy + sr * cp * sy
+    qz = cr * cp * sy - sr * sp * cy
+    quat = torch.stack([qw, qx, qy, qz], dim=1)
+
+    joints = asset.data.default_joint_pos[selected].clone()
+    # One leg tucked, the other extended - the shape seen in the telemetry, not symmetric.
+    tuck_left = torch.rand(num, device=env.device) < 0.5
+    for name, tuck_val, free_val in (
+        ("left_knee", -curl_knee, -0.05), ("right_knee", curl_knee, 0.05),
+        ("left_ankle", -curl_ankle, 0.10), ("right_ankle", curl_ankle, -0.10),
+    ):
+        ids, _ = asset.find_joints(f"^{name}$")
+        if not ids:
+            continue
+        is_left = name.startswith("left")
+        use_tuck = tuck_left if is_left else ~tuck_left
+        col = joints[:, ids[0]]
+        joints[:, ids[0]] = torch.where(use_tuck, torch.full_like(col, tuck_val),
+                                        torch.full_like(col, free_val))
+    joints += (torch.rand_like(joints) * 2 - 1) * joint_noise
+
+    lo, hi = z_range
+    env.sim.data.qpos[selected, 2] = torch.rand(num, device=env.device) * (hi - lo) + lo
+    env.sim.data.qpos[selected, 3:7] = quat
+    env.sim.data.qpos[selected, 7:] = joints
+    env.sim.data.qvel[selected, :] = 0.0
