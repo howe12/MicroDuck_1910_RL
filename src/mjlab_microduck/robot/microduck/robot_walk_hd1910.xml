@@ -157,7 +157,7 @@
               <!-- Link ankle_left -->
               <body name="ankle_left" pos="0 0.042 -0.026" quat="0 1 -0 0">
                 <!-- Joint from leg to ankle_left -->
-                <joint axis="0 0 1" name="left_ankle" type="hinge" range="-1.5707963267949019 1.5707963267948912" class="chosen_actuator"/>
+                <joint axis="0 0 1" name="left_ankle" type="hinge" range="-1.2217304763960306 1.2217304763960306" class="chosen_actuator"/>
                 <inertial pos="-0.00615738 -0.0137483 -0.0156586" mass="0.03764" fullinertia="7.41558622e-06 1.39823337e-05 9.70335145e-06 -2.57434704e-07 1.02988925e-07 7.10988643e-08"/>
                 <!-- Part sole_left -->
                 <geom type="mesh" class="visual" pos="-0.022 0.00622291 -0.0647" quat="0.5 -0.5 -0.5 -0.5" mesh="sole_left" material="sole_left_material"/>
@@ -310,7 +310,7 @@
               <!-- Link ankle_right -->
               <body name="ankle_right" pos="-0.042 0 -0.026" quat="0 -0.707107 -0.707107 0">
                 <!-- Joint from leg_2 to ankle_right -->
-                <joint axis="0 0 1" name="right_ankle" type="hinge" range="-1.5707963267949054 1.5707963267948877" class="chosen_actuator"/>
+                <joint axis="0 0 1" name="right_ankle" type="hinge" range="-1.2217304763960306 1.2217304763960306" class="chosen_actuator"/>
                 <inertial pos="0.00615539 -0.0137482 -0.0156566" mass="0.03765" fullinertia="7.41754569e-06 1.39858155e-05 9.7057803e-06 2.56905691e-07 -1.03413328e-07 7.14965162e-08"/>
                 <!-- Part ankle_right -->
                 <geom type="mesh" class="visual" pos="0.022 0.00622291 -0.0647" quat="0.5 -0.5 0.5 0.5" mesh="ankle_right" material="ankle_right_material"/>

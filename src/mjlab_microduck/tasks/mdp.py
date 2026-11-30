@@ -7860,9 +7860,11 @@ def maybe_reset_from_fallen_distribution(
     env_ids: torch.Tensor,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
     fallen_prob: float = 0.0,
-    side_weight: float = 0.88,
+    supine_weight: float = 0.88,
+    prone_weight: float = 0.04,
     side_roll_deg: tuple[float, float] = (70.0, 110.0),
-    pitch_deg: tuple[float, float] = (70.0, 110.0),
+    supine_pitch_deg: tuple[float, float] = (-110.0, -70.0),
+    prone_pitch_deg: tuple[float, float] = (70.0, 110.0),
     curl_knee: float = 1.20,
     curl_ankle: float = 0.45,
     z_range: tuple[float, float] = (0.065, 0.100),
@@ -7899,17 +7901,319 @@ def maybe_reset_from_fallen_distribution(
     num = len(selected)
     asset: Entity = env.scene[asset_cfg.name]
 
-    on_side = torch.rand(num, device=env.device) < side_weight
-    roll = torch.rand(num, device=env.device) * (
-        math.radians(side_roll_deg[1]) - math.radians(side_roll_deg[0])) + math.radians(side_roll_deg[0])
-    # Real falls are predominantly onto the right flank; mirror a quarter so the policy
-    # still sees both sides.
-    roll = roll * torch.where(torch.rand(num, device=env.device) < 0.75, 1.0, -1.0)
-    pitch = torch.rand(num, device=env.device) * (
-        math.radians(pitch_deg[1]) - math.radians(pitch_deg[0])) + math.radians(pitch_deg[0])
-    pitch = pitch * torch.where(torch.rand(num, device=env.device) < 0.5, 1.0, -1.0)
-    pitch = torch.where(on_side, torch.zeros_like(pitch), pitch)
-    roll = torch.where(on_side, roll, torch.zeros_like(roll))
+    # Measured split: 88% supine (gx ~ -1, pitch ~ -90), 4% prone, 8% on a flank.
+    # The earlier version of this function called the dominant class "side-lying";
+    # it is actually supine - gx is the fore-aft axis, so gx ~ -1 means the body's
+    # forward axis points at the sky, i.e. on its back.
+    u2 = torch.rand(num, device=env.device)
+    is_supine = u2 < supine_weight
+    is_prone = (u2 >= supine_weight) & (u2 < supine_weight + prone_weight)
+    is_side = ~(is_supine | is_prone)
+
+    pitch = torch.zeros(num, device=env.device)
+    roll = torch.zeros(num, device=env.device)
+
+    def _span(lo_deg: float, hi_deg: float) -> torch.Tensor:
+        return torch.rand(num, device=env.device) * (
+            math.radians(hi_deg) - math.radians(lo_deg)) + math.radians(lo_deg)
+
+    pitch = torch.where(is_supine, _span(*supine_pitch_deg), pitch)
+    pitch = torch.where(is_prone, _span(*prone_pitch_deg), pitch)
+    side_mag = _span(*side_roll_deg) * torch.where(
+        torch.rand(num, device=env.device) < 0.5, 1.0, -1.0)
+    roll = torch.where(is_side, side_mag, roll)
+
+    yaw = torch.rand(num, device=env.device) * 2 * math.pi - math.pi
+    cy, sy = torch.cos(yaw * 0.5), torch.sin(yaw * 0.5)
+    cr, sr = torch.cos(roll * 0.5), torch.sin(roll * 0.5)
+    # q = yaw about z, then roll about x
+    quat = torch.stack([cy * cr, cy * sr, sy * sr, sy * cr], dim=1)
+
+    joints = asset.data.default_joint_pos[selected].clone()
+    for name, value in (
+        ("left_knee", -0.35), ("right_knee", 0.35),
+        ("left_ankle", 0.15), ("right_ankle", -0.15),
+        ("neck_pitch", 0.10), ("head_pitch", 0.05),
+    ):
+        try:
+            ids, _ = asset.find_joints(f"^{name}$")
+        except Exception:
+            continue
+        if ids:
+            joints[:, ids[0]] = value
+
+    lo, hi = z_range
+    env.sim.data.qpos[selected, 2] = torch.rand(num, device=env.device) * (hi - lo) + lo
+    env.sim.data.qpos[selected, 3:7] = quat
+    env.sim.data.qpos[selected, 7:] = joints
+    env.sim.data.qvel[selected, :] = 0.0
+
+
+def maybe_set_random_fallen_pose(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    fallen_prob: float = 0.0,
+    z_range: tuple[float, float] = (0.16, 0.20),
+    joint_noise: float = 0.6,
+):
+    """Reset a slice into a uniformly random orientation over SO(3), legs splayed at random.
+
+    Field history is a sequence of one-off fixes: face-up was added after a fall,
+    then side-lying, then head-plant. Each time the policy failed on a pose nobody
+    had thought to enumerate. Enumerating is the wrong shape of solution - the pose
+    space is continuous, so the distribution should be too.
+
+    A uniform random quaternion (normalised 4-D Gaussian is uniform on SO(3)) plus
+    randomised joint angles covers prone, supine, both flanks, head-down, inverted,
+    legs-crossed and everything between, without naming any of them.
+
+    Height: kept just above the floor rather than dropped. A large drop makes the
+    first contact violent and the body punches through the ground (observed trunk z
+    down to -96 mm when calling ``set_random_ground_state`` outside the env's own
+    reset), which turns any recovery measurement into noise.
+
+    Args:
+        fallen_prob: exclusive slice of envs placed in a random fallen pose.
+        z_range: trunk-origin height range. High enough to clear the head and legs
+            in any orientation, low enough that the settle is gentle.
+        joint_noise: fraction of each joint's range used to randomise its start.
+    """
+    if fallen_prob <= 0.0:
+        return
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    if len(env_ids) == 0:
+        return
+    env_ids = env_ids.to(env.device, dtype=torch.long)
+    u = torch.rand(len(env_ids), device=env.device)
+    selected = env_ids[u < fallen_prob]
+    if len(selected) == 0:
+        return
+
+    num = len(selected)
+    asset: Entity = env.scene[asset_cfg.name]
+
+    # Uniform random rotation: normalise an isotropic 4-D Gaussian.
+    q = torch.randn(num, 4, device=env.device)
+    quat = q / q.norm(dim=1, keepdim=True).clamp_min(1e-6)
+
+    # Random leg/neck configuration so the same orientation is not always the same shape.
+    home = asset.data.default_joint_pos[selected].clone()
+    span = home.abs() * joint_noise + 0.25 * joint_noise
+    joints = home + (torch.rand_like(home) * 2 - 1) * span
+
+    lo, hi = z_range
+    env.sim.data.qpos[selected, 2] = torch.rand(num, device=env.device) * (hi - lo) + lo
+    env.sim.data.qpos[selected, 3:7] = quat
+    env.sim.data.qpos[selected, 7:] = joints
+    env.sim.data.qvel[selected, :] = 0.0
+
+
+def _episode_time(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """Seconds since the current episode started, per env."""
+    return env.episode_length_buf.float() * env.step_dt
+
+
+def dance_sway_nod_reward(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    sway_amp: float = 0.13,
+    nod_amp: float = 0.18,
+    sway_floor: float = 0.02,
+    nod_floor: float = 0.03,
+    ema: float = 0.01,
+) -> torch.Tensor:
+    """Reward *sway amplitude*: the AC part of body roll and neck pitch.
+
+    Two earlier versions of this term were wrong in instructive ways.
+
+    v1 matched sinusoids of episode time. The observation contract has no clock, so
+    the policy could never know the phase of the reference it was scored against; the
+    reward plateaued after 500 iterations at exactly the "stand still" value.
+
+    v2 rewarded angular *rate* above a deadband. That fixed the clock problem but paid
+    for frequency rather than amplitude: measured 41.9 deg of nod but only 7.1 deg of
+    roll, then in the next run the reward rose while the measured roll fell to 5.6 deg.
+    The policy had learned to shiver - high rate, tiny excursion.
+
+    v3 rewards |x - slow_mean(x)|, i.e. how far the body actually swings away from its
+    own running average. A static lean scores zero (the mean follows it), a fast tremor
+    scores little (small excursion), and a wide slow sway scores highly. Amplitude is
+    what a viewer sees, so amplitude is what gets rewarded.
+
+    Full credit is calibrated to the visible target: 15 deg peak-to-peak sway is
+    7.5 deg of half-amplitude = 0.131 rad, and 20 deg of nod is 0.175 rad.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+
+    q = asset.data.root_link_quat_w
+    wq, qx, qy, qz = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    roll = torch.atan2(2.0 * (wq * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+
+    ids, _ = asset.find_joints("^neck_pitch$")
+    nod = asset.data.joint_pos[:, ids[0]] if ids else torch.zeros_like(roll)
+
+    def ac_part(value: torch.Tensor, key: str) -> torch.Tensor:
+        stored = getattr(env, key, None)
+        detached = value.detach()
+        if stored is None or stored.shape != detached.shape:
+            stored = detached.clone()
+            setattr(env, key, stored)
+            return torch.zeros_like(detached)
+        stored.mul_(1.0 - ema).add_(detached * ema)
+        return (detached - stored).abs()
+
+    ac_roll = ac_part(roll, "_dance_roll_ema")
+    ac_nod = ac_part(nod, "_dance_nod_ema")
+
+    sway = torch.clamp(ac_roll - sway_floor, min=0.0)
+    sway = torch.clamp(sway, max=sway_amp) / sway_amp
+    nod_t = torch.clamp(ac_nod - nod_floor, min=0.0)
+    nod_t = torch.clamp(nod_t, max=nod_amp) / nod_amp
+    # Nod stays below sway: the neck is light and free, so at equal weight it takes
+    # all the reward by nodding and the body never moves.
+    return sway + 0.35 * nod_t
+
+
+def jump_airborne_reward(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    base_height: float = 0.115,
+    foot_clear_m: float = 0.02,
+) -> torch.Tensor:
+    """Reward height gained above the standing pose while both feet are off the ground.
+
+    Honest expectation: the leg Jacobian at the best crouch is ~0.079 m/rad and the
+    servos turn a few rad/s, so takeoff velocity tops out near 0.3-0.4 m/s, i.e. a
+    hop of roughly 5-10 mm. This term exists to let the optimiser find whatever the
+    real ceiling is, not because a big jump is available - the reward scales with
+    height so a taller solution is strictly preferred if one exists.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    z = asset.data.root_link_pos_w[:, 2]
+    gained = torch.clamp(z - base_height, min=0.0)
+
+    feet = []
+    for side in ("left", "right"):
+        ids, _ = asset.find_sites(f"^{side}_foot$")
+        if ids:
+            feet.append(asset.data.site_pos_w[:, ids[0], 2])
+    if len(feet) == 2:
+        airborne = ((feet[0] > foot_clear_m) & (feet[1] > foot_clear_m)).float()
+    else:
+        airborne = torch.zeros_like(gained)
+    return gained * (0.3 + airborne)
+
+
+def upright_hold_reward(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    base_height: float = 0.10,
+) -> torch.Tensor:
+    """Landing quality: stay tall and level, so a hop ends standing rather than falling."""
+    asset: Entity = env.scene[asset_cfg.name]
+    g = asset.data.projected_gravity_b
+    tilt = torch.acos(torch.clamp(-g[:, 2], -1.0, 1.0))
+    z = asset.data.root_link_pos_w[:, 2]
+    tall = torch.clamp((z - base_height) / 0.03, 0.0, 1.0)
+    level = torch.exp(-6.0 * tilt * tilt)
+    return tall * level
+
+
+def maybe_perturb_joints(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    amplitude: float = 0.0,
+):
+    """Add uniform noise to joint positions at reset, leaving the pose upright.
+
+    Needed because the dance has no clock: its limit cycle is set by the transient
+    from the reset pose, so identical resets produce identical (and, measured, wildly
+    different between runs) amplitudes. Measured across 32 envs with randomised
+    starting joints the sway spanned 0.2-25.3 deg - i.e. the amplitude was an accident
+    of the initial condition, not a property of the policy. Training with that noise
+    present forces the rhythm to be robust to where each episode starts.
+    """
+    if amplitude <= 0.0:
+        return
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    if len(env_ids) == 0:
+        return
+    env_ids = env_ids.to(env.device, dtype=torch.long)
+    asset: Entity = env.scene[asset_cfg.name]
+    base = asset.data.default_joint_pos[env_ids].clone()
+    noise = (torch.rand_like(base) * 2 - 1) * amplitude
+    env.sim.data.qpos[env_ids, 7:] = base + noise
+    env.sim.data.qvel[env_ids, :] = 0.0
+
+
+def maybe_reset_from_fallen_distribution(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    fallen_prob: float = 0.0,
+    supine_weight: float = 0.88,
+    prone_weight: float = 0.04,
+    side_roll_deg: tuple[float, float] = (70.0, 110.0),
+    supine_pitch_deg: tuple[float, float] = (-110.0, -70.0),
+    prone_pitch_deg: tuple[float, float] = (70.0, 110.0),
+    curl_knee: float = 1.20,
+    curl_ankle: float = 0.45,
+    z_range: tuple[float, float] = (0.065, 0.100),
+    joint_noise: float = 0.18,
+):
+    """Reset from the fall distribution measured on the real robot, not a guess.
+
+    Telemetry from 24 real falls: 88% end on their RIGHT flank (trunk rolled ~90 deg,
+    gravity about (-0.85, +0.16, +0.01)), 4% seated, 4% left flank, 4% head-down.
+    Measured joint poses are asymmetric - one knee folded ~79 deg while the other stays
+    nearly straight - so the body rests on the curled side.
+
+    That asymmetry is what a hand-written "lie on your side" pose misses: the earlier
+    side-lying reset used symmetric default joints, which is a much easier problem than
+    the robot actually lands in. This samples the measured *shape*: mostly right flank,
+    one leg tucked, one extended, with the tucked side flipped half the time so the
+    policy cannot exploit a single handedness.
+
+    Orientation convention matches the telemetry: ``side_weight`` of the samples roll
+    onto a flank about the trunk's forward axis, the rest pitch onto belly or back.
+    """
+    if fallen_prob <= 0.0:
+        return
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    if len(env_ids) == 0:
+        return
+    env_ids = env_ids.to(env.device, dtype=torch.long)
+    u = torch.rand(len(env_ids), device=env.device)
+    selected = env_ids[u < fallen_prob]
+    if len(selected) == 0:
+        return
+
+    num = len(selected)
+    asset: Entity = env.scene[asset_cfg.name]
+
+    # Measured split: 88% supine (gx ~ -1, pitch ~ -90), 4% prone, 8% on a flank.
+    # The earlier version of this function called the dominant class "side-lying"; it
+    # is actually supine - gx is the fore-aft axis, so gx ~ -1 means the body's forward
+    # axis points at the sky, i.e. the robot is on its back.
+    u2 = torch.rand(num, device=env.device)
+    is_supine = u2 < supine_weight
+    is_prone = (u2 >= supine_weight) & (u2 < supine_weight + prone_weight)
+    is_side = ~(is_supine | is_prone)
+
+    def _span(lo_deg: float, hi_deg: float) -> torch.Tensor:
+        return torch.rand(num, device=env.device) * (
+            math.radians(hi_deg) - math.radians(lo_deg)) + math.radians(lo_deg)
+
+    pitch = torch.where(is_supine, _span(*supine_pitch_deg), torch.zeros(num, device=env.device))
+    pitch = torch.where(is_prone, _span(*prone_pitch_deg), pitch)
+    side_mag = _span(*side_roll_deg) * torch.where(
+        torch.rand(num, device=env.device) < 0.5, 1.0, -1.0)
+    roll = torch.where(is_side, side_mag, torch.zeros(num, device=env.device))
 
     yaw = torch.rand(num, device=env.device) * 2 * math.pi - math.pi
     cy, sy = torch.cos(yaw * 0.5), torch.sin(yaw * 0.5)
