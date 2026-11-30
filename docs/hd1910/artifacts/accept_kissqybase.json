@@ -1,0 +1,182 @@
+{
+  "onnx": "policies/hd1910_kissqybase.onnx",
+  "results": [
+    {
+      "bucket": "stand",
+      "cmd": {
+        "vx": 0.0,
+        "vy": 0.0,
+        "wz": 0.0
+      },
+      "achieved_vx": 0.0,
+      "achieved_vy": 0.0,
+      "achieved_wz": -0.006,
+      "err_vx": 0.001,
+      "err_vy": 0.001,
+      "err_wz": 0.008,
+      "trunk_z_m": 0.116,
+      "air_time_mean_s": 0.0002,
+      "air_time_max_s": 0.0225,
+      "foot_height_min_m": -0.0026,
+      "tilt_deg": 1.0,
+      "fall_ratio": 0.0,
+      "_frames": [],
+      "verdict": "—"
+    },
+    {
+      "bucket": "fwd_slow",
+      "cmd": {
+        "vx": 0.15,
+        "vy": 0.0,
+        "wz": 0.0
+      },
+      "achieved_vx": 0.163,
+      "achieved_vy": 0.005,
+      "achieved_wz": 0.028,
+      "err_vx": 0.024,
+      "err_vy": 0.095,
+      "err_wz": 0.119,
+      "trunk_z_m": 0.119,
+      "air_time_mean_s": 0.0518,
+      "air_time_max_s": 0.0962,
+      "foot_height_min_m": -0.0022,
+      "tilt_deg": 3.3,
+      "fall_ratio": 0.0,
+      "_frames": [],
+      "verdict": "PASS"
+    },
+    {
+      "bucket": "fwd_fast",
+      "cmd": {
+        "vx": 0.4,
+        "vy": 0.0,
+        "wz": 0.0
+      },
+      "achieved_vx": 0.346,
+      "achieved_vy": 0.007,
+      "achieved_wz": 0.165,
+      "err_vx": 0.054,
+      "err_vy": 0.072,
+      "err_wz": 0.213,
+      "trunk_z_m": 0.121,
+      "air_time_mean_s": 0.0586,
+      "air_time_max_s": 0.1178,
+      "foot_height_min_m": -0.0025,
+      "tilt_deg": 3.9,
+      "fall_ratio": 0.0,
+      "_frames": [],
+      "verdict": "PASS"
+    },
+    {
+      "bucket": "back",
+      "cmd": {
+        "vx": -0.2,
+        "vy": 0.0,
+        "wz": 0.0
+      },
+      "achieved_vx": -0.246,
+      "achieved_vy": 0.003,
+      "achieved_wz": -0.003,
+      "err_vx": 0.06,
+      "err_vy": 0.111,
+      "err_wz": 0.165,
+      "trunk_z_m": 0.118,
+      "air_time_mean_s": 0.0556,
+      "air_time_max_s": 0.1131,
+      "foot_height_min_m": -0.0026,
+      "tilt_deg": 3.4,
+      "fall_ratio": 0.0,
+      "_frames": [],
+      "verdict": "PASS"
+    },
+    {
+      "bucket": "lat",
+      "cmd": {
+        "vx": 0.0,
+        "vy": 0.2,
+        "wz": 0.0
+      },
+      "achieved_vx": -0.006,
+      "achieved_vy": 0.102,
+      "achieved_wz": 0.061,
+      "err_vx": 0.022,
+      "err_vy": 0.132,
+      "err_wz": 0.082,
+      "trunk_z_m": 0.118,
+      "air_time_mean_s": 0.0569,
+      "air_time_max_s": 0.1116,
+      "foot_height_min_m": -0.0025,
+      "tilt_deg": 2.9,
+      "fall_ratio": 0.0,
+      "_frames": [],
+      "verdict": "FAIL"
+    },
+    {
+      "bucket": "wz_slow",
+      "cmd": {
+        "vx": 0.0,
+        "vy": 0.0,
+        "wz": 0.3
+      },
+      "achieved_vx": -0.006,
+      "achieved_vy": 0.007,
+      "achieved_wz": 0.418,
+      "err_vx": 0.01,
+      "err_vy": 0.072,
+      "err_wz": 0.132,
+      "trunk_z_m": 0.119,
+      "air_time_mean_s": 0.0537,
+      "air_time_max_s": 0.0909,
+      "foot_height_min_m": -0.0023,
+      "tilt_deg": 3.4,
+      "fall_ratio": 0.0,
+      "_frames": [],
+      "verdict": "PASS"
+    },
+    {
+      "bucket": "wz",
+      "cmd": {
+        "vx": 0.0,
+        "vy": 0.0,
+        "wz": 0.8
+      },
+      "achieved_vx": 0.009,
+      "achieved_vy": -0.004,
+      "achieved_wz": 1.04,
+      "err_vx": 0.012,
+      "err_vy": 0.121,
+      "err_wz": 0.254,
+      "trunk_z_m": 0.119,
+      "air_time_mean_s": 0.0523,
+      "air_time_max_s": 0.0925,
+      "foot_height_min_m": -0.0031,
+      "tilt_deg": 3.1,
+      "fall_ratio": 0.0,
+      "_frames": [],
+      "verdict": "PASS"
+    },
+    {
+      "bucket": "mix",
+      "cmd": {
+        "vx": 0.25,
+        "vy": 0.1,
+        "wz": 0.4
+      },
+      "achieved_vx": 0.244,
+      "achieved_vy": 0.059,
+      "achieved_wz": 0.685,
+      "err_vx": 0.021,
+      "err_vy": 0.073,
+      "err_wz": 0.304,
+      "trunk_z_m": 0.119,
+      "air_time_mean_s": 0.0551,
+      "air_time_max_s": 0.0994,
+      "foot_height_min_m": -0.0026,
+      "tilt_deg": 3.7,
+      "fall_ratio": 0.0,
+      "_frames": [],
+      "verdict": "—"
+    }
+  ],
+  "failed_checks": 1
+}
